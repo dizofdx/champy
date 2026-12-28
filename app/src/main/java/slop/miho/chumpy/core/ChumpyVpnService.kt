@@ -129,6 +129,7 @@ class ChumpyVpnService : VpnService() {
         private const val PENDING_RESTART_TTL_MILLIS = 30_000L
 
         const val ACTION_CONNECT = "slop.miho.chumpy.core.CONNECT"
+        const val ACTION_TOGGLE = "slop.miho.chumpy.core.TOGGLE"
         private const val ACTION_RECYCLE_RESTART = "slop.miho.chumpy.core.RECYCLE_RESTART"
         private const val ACTION_RESTORE_NOTIFICATION = "slop.miho.chumpy.core.RESTORE_NOTIFICATION"
         const val ACTION_DISCONNECT = "slop.miho.chumpy.core.DISCONNECT"
@@ -401,10 +402,18 @@ class ChumpyVpnService : VpnService() {
             if (destroyed || !isScreenCurrentlyInteractive() || !XrayCore.isRunning) return@execute
             if (XrayCore.currentStatus().state != TunnelState.UP) return@execute
             val rates = XrayCore.sampleWidgetSpeed()
-            slop.miho.chumpy.widget.WidgetTelemetryStore.update(this) {
-                it.copy(downBps = rates[0], upBps = rates[1])
-            }
-            slop.miho.chumpy.widget.ChumpyWidgets.tellSpeedWidgets(this)
+            val updated = slop.miho.chumpy.widget.WidgetTelemetryStore.updateSpeed(this, rates[0], rates[1])
+            slop.miho.chumpy.widget.ChumpyWidgets.dispatchSnapshot(
+                this,
+                slop.miho.chumpy.widget.WidgetSnapshot(
+                    state = TunnelState.UP,
+                    downBps = updated.downBps,
+                    upBps = updated.upBps,
+                    pingMillis = updated.pingMillis,
+                    timestampMillis = updated.speedUpdatedAtMillis,
+                ),
+                speedOnly = true,
+            )
             scheduleWidgetSpeed()
         }
     }
@@ -426,21 +435,39 @@ class ChumpyVpnService : VpnService() {
             mainHandler.removeCallbacks(widgetSpeedSample)
         }
         if (resetStore) {
-            slop.miho.chumpy.widget.WidgetTelemetryStore.reset(this)
-            slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this)
+            val cleared = slop.miho.chumpy.widget.WidgetTelemetryStore.reset(this)
+            slop.miho.chumpy.widget.ChumpyWidgets.dispatchSnapshot(
+                this,
+                slop.miho.chumpy.widget.WidgetSnapshot(
+                    state = TunnelState.DOWN,
+                    downBps = 0L,
+                    upBps = 0L,
+                    pingMillis = null,
+                    timestampMillis = cleared.updatedAtMillis,
+                ),
+                speedOnly = false,
+            )
         }
     }
 
     private fun measureWidgetPingOnConnect(generation: Int, testUrl: String) {
         connectPingJob?.cancel()
-        slop.miho.chumpy.widget.WidgetTelemetryStore.update(this) {
-            it.copy(
-                downBps = 0L,
-                upBps = 0L,
-                pingMillis = slop.miho.chumpy.widget.WidgetTelemetry.PING_MEASURING,
-            )
-        }
-        slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this)
+        // Patch ping only: never zero out active throughput counters here.
+        val measuring = slop.miho.chumpy.widget.WidgetTelemetryStore.updatePing(
+            this,
+            slop.miho.chumpy.widget.WidgetTelemetry.PING_MEASURING,
+        )
+        slop.miho.chumpy.widget.ChumpyWidgets.dispatchSnapshot(
+            this,
+            slop.miho.chumpy.widget.WidgetSnapshot(
+                state = TunnelState.UP,
+                downBps = measuring.downBps,
+                upBps = measuring.upBps,
+                pingMillis = measuring.pingMillis,
+                timestampMillis = measuring.pingUpdatedAtMillis,
+            ),
+            speedOnly = false,
+        )
         connectPingJob = delayScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(CONNECT_PING_DELAY_MILLIS)
             if (destroyed || generation != commandGeneration.get() || XrayCore.currentStatus().state != TunnelState.UP) {
@@ -451,10 +478,18 @@ class ChumpyVpnService : VpnService() {
                 return@launch
             }
             val stored = if (measured >= 0L) measured else slop.miho.chumpy.widget.WidgetTelemetry.PING_FAILED
-            slop.miho.chumpy.widget.WidgetTelemetryStore.update(this@ChumpyVpnService) {
-                it.copy(pingMillis = stored)
-            }
-            slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this@ChumpyVpnService)
+            val after = slop.miho.chumpy.widget.WidgetTelemetryStore.updatePing(this@ChumpyVpnService, stored)
+            slop.miho.chumpy.widget.ChumpyWidgets.dispatchSnapshot(
+                this@ChumpyVpnService,
+                slop.miho.chumpy.widget.WidgetSnapshot(
+                    state = TunnelState.UP,
+                    downBps = after.downBps,
+                    upBps = after.upBps,
+                    pingMillis = after.pingMillis,
+                    timestampMillis = after.pingUpdatedAtMillis,
+                ),
+                speedOnly = false,
+            )
         }
     }
 
@@ -771,6 +806,13 @@ class ChumpyVpnService : VpnService() {
         val action = if (systemVpnStart) ACTION_CONNECT else intent.action
         when (action) {
             ACTION_DISCONNECT -> stopVpn()
+            ACTION_TOGGLE -> {
+                if (XrayCore.currentStatus().state in setOf(TunnelState.UP, TunnelState.CONNECTING)) {
+                    stopVpn()
+                } else {
+                    startOrReloadVpn()
+                }
+            }
             else -> startOrReloadVpn()
         }
         return START_STICKY

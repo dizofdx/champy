@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window_background">#141218</color>
+    <color name="widget_bg">#211F26</color>
+    <color name="widget_subcard">#2E2B35</color>
+    <color name="widget_on_bg">#E6E1E5</color>
+    <color name="widget_on_bg_muted">#AAA4B3</color>
+    <color name="widget_primary">#D0BCFF</color>
+    <color name="widget_on_primary">#381E72</color>
+    <color name="widget_green">#66BB6A</color>
+    <color name="widget_amber">#FFCA28</color>
+    <color name="widget_red">#EF5350</color>
 </resources>

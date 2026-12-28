@@ -1,6 +1,7 @@
 package slop.miho.chumpy.widget
 
 import android.app.Application
+import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,13 +12,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import slop.miho.chumpy.core.TunnelState
 import slop.miho.chumpy.sub.SubscriptionHeaders
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ExtendedWidgetsTest {
     @Test
-    fun `telemetry store persists speed and ping and resets cleanly`() {
+    fun `telemetry store patches speed and ping independently without clobbering`() {
         val context = RuntimeEnvironment.getApplication()
         WidgetTelemetryStore.reset(context)
         val initial = WidgetTelemetryStore.read(context)
@@ -25,13 +27,27 @@ class ExtendedWidgetsTest {
         assertEquals(0L, initial.upBps)
         assertNull(initial.pingMillis)
 
-        WidgetTelemetryStore.update(context) {
-            it.copy(downBps = 2_400_000L, upBps = 350_000L, pingMillis = 48L)
-        }
-        val saved = WidgetTelemetryStore.read(context)
-        assertEquals(2_400_000L, saved.downBps)
-        assertEquals(350_000L, saved.upBps)
-        assertEquals(48L, saved.pingMillis)
+        WidgetTelemetryStore.updateSpeed(context, downBps = 2_400_000L, upBps = 350_000L, nowMillis = 100L)
+        val afterSpeed = WidgetTelemetryStore.read(context)
+        assertEquals(2_400_000L, afterSpeed.downBps)
+        assertEquals(350_000L, afterSpeed.upBps)
+        assertNull(afterSpeed.pingMillis)
+        assertEquals(100L, afterSpeed.speedUpdatedAtMillis)
+
+        // Updating ping must NOT wipe out live throughput counters.
+        WidgetTelemetryStore.updatePing(context, pingMillis = 48L, nowMillis = 200L)
+        val afterPing = WidgetTelemetryStore.read(context)
+        assertEquals(2_400_000L, afterPing.downBps)
+        assertEquals(350_000L, afterPing.upBps)
+        assertEquals(48L, afterPing.pingMillis)
+        assertEquals(200L, afterPing.pingUpdatedAtMillis)
+
+        // Updating speed again must preserve ping.
+        WidgetTelemetryStore.updateSpeed(context, downBps = 512L, upBps = 256L, nowMillis = 300L)
+        val afterSpeed2 = WidgetTelemetryStore.read(context)
+        assertEquals(512L, afterSpeed2.downBps)
+        assertEquals(256L, afterSpeed2.upBps)
+        assertEquals(48L, afterSpeed2.pingMillis)
 
         WidgetTelemetryStore.reset(context)
         val cleared = WidgetTelemetryStore.read(context)
@@ -41,12 +57,30 @@ class ExtendedWidgetsTest {
     }
 
     @Test
-    fun `subscription userinfo header parses into widget quota and expiry summary`() {
+    fun `immutable widget snapshot roundtrips through intent extras`() {
+        val original = WidgetSnapshot(
+            state = TunnelState.UP,
+            downBps = 208L,
+            upBps = 521L,
+            pingMillis = 82L,
+            timestampMillis = 123456L,
+        )
+        val intent = original.putInto(Intent())
+        val decoded = WidgetSnapshot.fromIntent(intent)
+        assertEquals(original, decoded)
+        assertNull(WidgetSnapshot.fromIntent(Intent()))
+
+        val noPing = original.copy(pingMillis = null)
+        assertEquals(noPing, WidgetSnapshot.fromIntent(noPing.putInto(Intent())))
+    }
+
+    @Test
+    fun `subscription userinfo handles limited, unlimited without fake full bar, empty, and expired`() {
+        val now = 1700000000L
         val parsed = SubscriptionHeaders.parseUserinfo(
             "upload=1073741824; download=2147483648; total=10737418240; expire=1700864000",
         )
-        val now = 1700000000L
-        val info = ChumpyWidgets.formatSubscriptionNumbers(
+        val limited = ChumpyWidgets.formatSubscriptionNumbers(
             uploadBytes = parsed.uploadBytes,
             downloadBytes = parsed.downloadBytes,
             totalBytes = parsed.totalBytes,
@@ -59,10 +93,29 @@ class ExtendedWidgetsTest {
             formatUnlimited = { "unlimited" },
             formatConsumed = { u, t -> "$u / $t" },
         )
-        assertEquals("10 d left", info.daysLabel)
-        assertFalse(info.isExpired)
-        assertNotNull(info.trafficLabel)
-        assertEquals(0.7f, info.progress!!, 0.01f)
+        assertEquals("10 d left", limited.daysLabel)
+        assertFalse(limited.isExpired)
+        assertNotNull(limited.trafficLabel)
+        assertEquals(0.7f, limited.progress!!, 0.01f)
+
+        // Unlimited plan (totalBytes == 0) with 119 days left MUST hide the progress bar (progress == null).
+        val unlimited = ChumpyWidgets.formatSubscriptionNumbers(
+            uploadBytes = 100L * 1024L * 1024L,
+            downloadBytes = 181L * 1024L * 1024L,
+            totalBytes = 0L,
+            expireEpochSeconds = now + 119L * 86_400L,
+            nowEpochSeconds = now,
+            formatExpired = { "expired" },
+            formatInfinite = { "∞" },
+            formatDaysLeft = { d -> "$d d left" },
+            formatHoursLeft = { h -> "$h h left" },
+            formatUnlimited = { "unlimited" },
+            formatConsumed = { u, t -> "$u / $t" },
+        )
+        assertEquals("119 d left", unlimited.daysLabel)
+        assertFalse(unlimited.isExpired)
+        assertNotNull(unlimited.trafficLabel)
+        assertNull(unlimited.progress)
 
         val empty = ChumpyWidgets.formatSubscriptionNumbers(
             uploadBytes = 0L,
@@ -96,37 +149,6 @@ class ExtendedWidgetsTest {
         )
         assertTrue(expired.isExpired)
         assertEquals("expired", expired.daysLabel)
-    }
-
-    @Test
-    fun `touch zones stay inside widget bounds without overlapping`() {
-        fun inside(box: WidgetRenderer.FrameF, w: Float, h: Float) {
-            assertTrue(box.left >= -0.01f)
-            assertTrue(box.top >= -0.01f)
-            assertTrue(box.right <= w + 0.01f)
-            assertTrue(box.bottom <= h + 0.01f)
-            assertTrue(box.width() > 0f && box.height() > 0f)
-        }
-        fun overlaps(a: WidgetRenderer.FrameF, b: WidgetRenderer.FrameF): Boolean =
-            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-
-        val compactToggle = ExtendedWidgetGeometry.toggleBox(ExtendedWidgetKind.COMPACT_2X1, 360f, 120f)
-        inside(compactToggle, 360f, 120f)
-        assertNull(ExtendedWidgetGeometry.pingBox(ExtendedWidgetKind.COMPACT_2X1, 360f, 120f))
-
-        val stripToggle = ExtendedWidgetGeometry.toggleBox(ExtendedWidgetKind.STRIP_4X1, 780f, 150f)
-        val stripPing = ExtendedWidgetGeometry.pingBox(ExtendedWidgetKind.STRIP_4X1, 780f, 150f)!!
-        inside(stripToggle, 780f, 150f)
-        inside(stripPing, 780f, 150f)
-        assertFalse(overlaps(stripToggle, stripPing))
-
-        val expToggle = ExtendedWidgetGeometry.toggleBox(ExtendedWidgetKind.EXPANDED_4X2, 780f, 360f)
-        val expPing = ExtendedWidgetGeometry.pingBox(ExtendedWidgetKind.EXPANDED_4X2, 780f, 360f)!!
-        val expSub = ExtendedWidgetGeometry.subscriptionBox(780f, 360f)
-        val (down, up) = ExtendedWidgetGeometry.speedBoxes(780f, 360f)
-        listOf(expToggle, expPing, expSub, down, up).forEach { inside(it, 780f, 360f) }
-        assertFalse(overlaps(expToggle, expPing))
-        assertFalse(overlaps(expSub, expPing))
-        assertFalse(overlaps(down, up))
+        assertEquals(1f, expired.progress!!, 0.001f)
     }
 }

@@ -153,6 +153,7 @@ object ConnectionStore {
             old.selectedSubscriptionId != updated.selectedSubscriptionId ||
             old.serversSort != updated.serversSort) {
             slop.miho.chumpy.widget.OrbWidget.tell(context)
+            slop.miho.chumpy.core.QuickTileService.requestSync(context)
         }
     }
 

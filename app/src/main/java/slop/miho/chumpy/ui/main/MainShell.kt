@@ -153,7 +153,10 @@ fun MainShell(viewModel: MainViewModel) {
     val activity = LocalActivity.current as? ControllerActivity
     val context = LocalContext.current
     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) viewModel.connect()
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            slop.miho.chumpy.widget.ChumpyWidgets.tellAll(context)
+            viewModel.connect()
+        }
     }
 
     // The controller's reign over the shell: while the last input came from a gamepad or

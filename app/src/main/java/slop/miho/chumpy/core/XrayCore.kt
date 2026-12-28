@@ -502,6 +502,7 @@ object XrayCore {
     }
 
     fun publish(newStatus: TunnelStatus) = synchronized(callbacks) {
+        val stateChanged = status.state != newStatus.state
         status = newStatus
         connectedAtMillis = when (newStatus.state) {
             TunnelState.UP -> if (connectedAtMillis == 0L) System.currentTimeMillis() else connectedAtMillis
@@ -513,6 +514,7 @@ object XrayCore {
         // device-only side effect.
         if (::appContext.isInitialized) {
             slop.miho.chumpy.widget.OrbWidget.tell(appContext)
+            if (stateChanged) QuickTileService.requestSync(appContext)
         }
         synchronized(callbacks) {
             val count = callbacks.beginBroadcast()
