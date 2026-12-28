@@ -100,6 +100,7 @@ class OrbWidget : AppWidgetProvider() {
         fun tell(context: Context) {
             val app = context.applicationContext
             app.sendBroadcast(Intent(app, OrbWidget::class.java).setAction(ACTION_REPAINT))
+            ChumpyWidgets.tellExtended(app)
         }
 
         /** How long a freshly born process waits for the binder's first status push. */
@@ -116,6 +117,66 @@ class OrbWidget : AppWidgetProvider() {
         private fun allIds(context: Context): IntArray =
             AppWidgetManager.getInstance(context)
                 .getAppWidgetIds(ComponentName(context, OrbWidget::class.java))
+
+        internal suspend fun selectedProfile(context: Context): slop.miho.chumpy.db.ProfileEntity? {
+            val connection = ConnectionStore.current(context)
+            val repository = Graph.subscriptions
+            val standalone = slop.miho.chumpy.db.STANDALONE_SUBSCRIPTION_ID
+            val requested = connection.selectedSubscriptionId
+            connection.selectedProfileId?.let { repository.profileById(it) }?.let { selected ->
+                if ((selected.subscriptionId ?: standalone) == requested && !selected.hidden && !selected.concealed) {
+                    return selected
+                }
+            }
+            val subscriptions = repository.subscriptions().first()
+            val group = when {
+                requested == standalone && repository.manualProfileCount.first() > 0 -> standalone
+                subscriptions.any { it.id == requested } -> requested
+                else -> subscriptions.minByOrNull { !it.pinned }?.id
+            }
+            val visible = repository.profilesOf(group?.takeUnless { it == standalone }).first()
+                .filterNot { it.hidden || it.concealed }
+            return visible.firstOrNull { it.id == connection.selectedProfileId }
+                ?: visible.minWithOrNull(connection.serversSort.comparator())
+        }
+
+        internal suspend fun handOffConfig(context: Context, profile: slop.miho.chumpy.db.ProfileEntity) {
+            require(profile.type != ProfileType.NAIVE) { context.getString(R.string.error_naive_original_core) }
+            require(profile.network.lowercase() !in setOf("http", "h2")) { context.getString(R.string.error_h2_transport_removed) }
+            val repository = Graph.subscriptions
+            val connection = ConnectionStore.current(context)
+            val mask = SettingsStore.settings(context).value.maskAddresses
+            val members = if (profile.type == ProfileType.BALANCER) {
+                profile.resolveBalancerMembers(repository.profilesOf(profile.subscriptionId).first())
+            } else {
+                emptyList()
+            }
+            val config = repository.prepareGeodata(
+                profile,
+                XrayConfigBuilder.buildFull(
+                    profile,
+                    connection.routingMode,
+                    members,
+                    connection.delayTestUrl,
+                    connection.customRouting,
+                ),
+                !connection.customRouting.enabled && connection.routingMode == RoutingMode.GLOBAL && profile.routingRules.isNotBlank(),
+                connection.customRouting.geodataOverrides,
+                connection.customRouting.geodataSources,
+            )
+            val subscriptionName = profile.subscriptionId?.let { repository.subscriptionById(it)?.name }
+            synchronized(CoreConfigFile) {
+                CoreConfigFile.write(
+                    context,
+                    config,
+                    profile.remarks.ifEmpty { if (mask) "" else profile.server },
+                    subscriptionName,
+                    profile.id,
+                    profile.subscriptionId,
+                    profile.server,
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------- routing
@@ -415,27 +476,10 @@ class OrbWidget : AppWidgetProvider() {
         }
     }
 
-    private suspend fun selectedProfile(context: Context): slop.miho.chumpy.db.ProfileEntity? {
-        val connection = ConnectionStore.current(context)
-        val repository = Graph.subscriptions
-        val standalone = slop.miho.chumpy.db.STANDALONE_SUBSCRIPTION_ID
-        val requested = connection.selectedSubscriptionId
-        connection.selectedProfileId?.let { repository.profileById(it) }?.let { selected ->
-            if ((selected.subscriptionId ?: standalone) == requested && !selected.hidden && !selected.concealed) {
-                return selected
-            }
-        }
-        val subscriptions = repository.subscriptions().first()
-        val group = when {
-            requested == standalone && repository.manualProfileCount.first() > 0 -> standalone
-            subscriptions.any { it.id == requested } -> requested
-            else -> subscriptions.minByOrNull { !it.pinned }?.id
-        }
-        val visible = repository.profilesOf(group?.takeUnless { it == standalone }).first()
-            .filterNot { it.hidden || it.concealed }
-        return visible.firstOrNull { it.id == connection.selectedProfileId }
-            ?: visible.minWithOrNull(connection.serversSort.comparator())
-    }
+    private suspend fun selectedProfile(context: Context) = Companion.selectedProfile(context)
+
+    private suspend fun handOffConfig(context: Context, profile: slop.miho.chumpy.db.ProfileEntity) =
+        Companion.handOffConfig(context, profile)
 
     private suspend fun connectSelected(context: Context) {
         if (!CoreConfigFile.has(context) || VpnService.prepare(context) != null) return
@@ -509,50 +553,6 @@ class OrbWidget : AppWidgetProvider() {
         repository.setProfileLastUsed(profile.id, System.currentTimeMillis())
         handOffConfig(context, profile)
         ChumpyVpnService.startConnect(context)
-    }
-
-    /**
-     * The config build-and-hand-off the app's own connect performs, minus the UI: the
-     * balancer's members resolved against the store, the geodata prepared, the rendered
-     * JSON written for ":core" to read. Under [CoreConfigFile]'s lock, the way the view
-     * model keeps its own writes.
-     */
-    private suspend fun handOffConfig(context: Context, profile: slop.miho.chumpy.db.ProfileEntity) {
-        require(profile.type != ProfileType.NAIVE) { context.getString(R.string.error_naive_original_core) }
-        require(profile.network.lowercase() !in setOf("http", "h2")) { context.getString(R.string.error_h2_transport_removed) }
-        val repository = Graph.subscriptions
-        val connection = ConnectionStore.current(context)
-        val mask = SettingsStore.settings(context).value.maskAddresses
-        val members = if (profile.type == ProfileType.BALANCER) {
-            profile.resolveBalancerMembers(repository.profilesOf(profile.subscriptionId).first())
-        } else {
-            emptyList()
-        }
-        val config = repository.prepareGeodata(
-            profile,
-            XrayConfigBuilder.buildFull(
-                profile,
-                connection.routingMode,
-                members,
-                connection.delayTestUrl,
-                connection.customRouting,
-            ),
-            !connection.customRouting.enabled && connection.routingMode == RoutingMode.GLOBAL && profile.routingRules.isNotBlank(),
-            connection.customRouting.geodataOverrides,
-            connection.customRouting.geodataSources,
-        )
-        val subscriptionName = profile.subscriptionId?.let { repository.subscriptionById(it)?.name }
-        synchronized(CoreConfigFile) {
-            CoreConfigFile.write(
-                context,
-                config,
-                profile.remarks.ifEmpty { if (mask) "" else profile.server },
-                subscriptionName,
-                profile.id,
-                profile.subscriptionId,
-                profile.server,
-            )
-        }
     }
 
     // ------------------------------------------------------------- the data

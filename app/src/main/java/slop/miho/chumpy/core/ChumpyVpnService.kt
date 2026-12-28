@@ -123,6 +123,8 @@ class ChumpyVpnService : VpnService() {
         private const val AUTO_RECONNECT_ATTEMPT_CAP = 3
         private const val TRAFFIC_SAMPLE_MILLIS = 30_000L
         private const val NOTIFICATION_SPEED_MILLIS = 2_000L
+        private const val WIDGET_SPEED_MILLIS = 2_500L
+        private const val CONNECT_PING_DELAY_MILLIS = 1_200L
         private const val REQUEST_RECYCLE_RESTART = 99
         private const val PENDING_RESTART_TTL_MILLIS = 30_000L
 
@@ -383,6 +385,79 @@ class ChumpyVpnService : VpnService() {
         }
     }
 
+    private var connectPingJob: kotlinx.coroutines.Job? = null
+
+    private fun isScreenCurrentlyInteractive(): Boolean =
+        screenInteractive && (getSystemService(PowerManager::class.java)?.isInteractive != false)
+
+    private val widgetSpeedSample: Runnable = Runnable {
+        if (destroyed || !isScreenCurrentlyInteractive() || !XrayCore.isRunning) return@Runnable
+        if (XrayCore.currentStatus().state != TunnelState.UP) return@Runnable
+        if (!slop.miho.chumpy.widget.ChumpyWidgets.hasLiveSpeedWidgets(this)) {
+            scheduleWidgetSpeed()
+            return@Runnable
+        }
+        worker.execute {
+            if (destroyed || !isScreenCurrentlyInteractive() || !XrayCore.isRunning) return@execute
+            if (XrayCore.currentStatus().state != TunnelState.UP) return@execute
+            val rates = XrayCore.sampleWidgetSpeed()
+            slop.miho.chumpy.widget.WidgetTelemetryStore.update(this) {
+                it.copy(downBps = rates[0], upBps = rates[1])
+            }
+            slop.miho.chumpy.widget.ChumpyWidgets.tellSpeedWidgets(this)
+            scheduleWidgetSpeed()
+        }
+    }
+
+    private fun scheduleWidgetSpeed(delayMillis: Long = WIDGET_SPEED_MILLIS) {
+        mainHandler.post {
+            mainHandler.removeCallbacks(widgetSpeedSample)
+            if (!destroyed && isScreenCurrentlyInteractive() &&
+                XrayCore.isRunning && XrayCore.currentStatus().state == TunnelState.UP) {
+                mainHandler.postDelayed(widgetSpeedSample, delayMillis)
+            }
+        }
+    }
+
+    private fun stopWidgetTelemetry(resetStore: Boolean = true) {
+        connectPingJob?.cancel()
+        connectPingJob = null
+        mainHandler.post {
+            mainHandler.removeCallbacks(widgetSpeedSample)
+        }
+        if (resetStore) {
+            slop.miho.chumpy.widget.WidgetTelemetryStore.reset(this)
+            slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this)
+        }
+    }
+
+    private fun measureWidgetPingOnConnect(generation: Int, testUrl: String) {
+        connectPingJob?.cancel()
+        slop.miho.chumpy.widget.WidgetTelemetryStore.update(this) {
+            it.copy(
+                downBps = 0L,
+                upBps = 0L,
+                pingMillis = slop.miho.chumpy.widget.WidgetTelemetry.PING_MEASURING,
+            )
+        }
+        slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this)
+        connectPingJob = delayScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(CONNECT_PING_DELAY_MILLIS)
+            if (destroyed || generation != commandGeneration.get() || XrayCore.currentStatus().state != TunnelState.UP) {
+                return@launch
+            }
+            val measured = XrayCore.measureLiveDelay(testUrl)
+            if (destroyed || generation != commandGeneration.get() || XrayCore.currentStatus().state != TunnelState.UP) {
+                return@launch
+            }
+            val stored = if (measured >= 0L) measured else slop.miho.chumpy.widget.WidgetTelemetry.PING_FAILED
+            slop.miho.chumpy.widget.WidgetTelemetryStore.update(this@ChumpyVpnService) {
+                it.copy(pingMillis = stored)
+            }
+            slop.miho.chumpy.widget.ChumpyWidgets.tellExtended(this@ChumpyVpnService)
+        }
+    }
+
     private fun pendingRestartFile(): File =
         File(File(filesDir, "core").apply { mkdirs() }, "pending-restart")
 
@@ -593,13 +668,18 @@ class ChumpyVpnService : VpnService() {
                     Intent.ACTION_SCREEN_OFF -> {
                         screenInteractive = false
                         mainHandler.removeCallbacks(notificationSpeedSample)
+                        mainHandler.removeCallbacks(widgetSpeedSample)
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         screenInteractive = true
-                        if (!destroyed && notificationSpeedEnabled && XrayCore.isRunning) {
+                        if (!destroyed && XrayCore.isRunning) {
                             worker.execute {
-                                XrayCore.resetNotificationTrafficBaseline()
-                                scheduleNotificationSpeed(1_000L)
+                                if (notificationSpeedEnabled) {
+                                    XrayCore.resetNotificationTrafficBaseline()
+                                    scheduleNotificationSpeed(1_000L)
+                                }
+                                XrayCore.resetWidgetTrafficBaseline()
+                                scheduleWidgetSpeed(1_000L)
                             }
                         }
                     }
@@ -714,6 +794,7 @@ class ChumpyVpnService : VpnService() {
         screenStateReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenStateReceiver = null
         stopNotificationSpeed()
+        stopWidgetTelemetry(resetStore = true)
         settingsObserver?.stopWatching()
         settingsObserver = null
         commandGeneration.incrementAndGet()
@@ -780,6 +861,9 @@ class ChumpyVpnService : VpnService() {
                     null
                 }
                 scheduleNotificationSpeed()
+                XrayCore.resetWidgetTrafficBaseline()
+                measureWidgetPingOnConnect(generation, connection.delayTestUrl)
+                scheduleWidgetSpeed()
                 if (announceAutoReconnect) {
                     announceAutoReconnect = false
                     notifyReconnected()
@@ -821,6 +905,7 @@ class ChumpyVpnService : VpnService() {
         // waiting must die with it — nothing brings the tunnel back from the dead.
         stopTunnelWatch()
         stopNotificationSpeed()
+        stopWidgetTelemetry(resetStore = true)
         // A stop retires the fall notice too: the tunnel is down by the user's own hand,
         // not fallen; the next connect is a tap in the app, not a rescue.
         cancelAlert()
@@ -912,6 +997,8 @@ class ChumpyVpnService : VpnService() {
             scheduleTrafficSample()
             XrayCore.resetNotificationTrafficBaseline()
             scheduleNotificationSpeed()
+            XrayCore.resetWidgetTrafficBaseline()
+            scheduleWidgetSpeed()
             Log.i(TAG, "The core re-dialed onto the network now under it")
         } catch (e: Exception) {
             XrayCore.recordTunnelFailure("The handover re-dial failed", e)

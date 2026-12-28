@@ -251,6 +251,50 @@
                 android:resource="@xml/widget_orb_info" />
         </receiver>
 
+        <receiver
+            android:name="slop.miho.chumpy.widget.CompactWidget"
+            android:exported="false"
+            android:label="@string/widget_compact_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE_OPTIONS" />
+                <action android:name="slop.miho.chumpy.widget.REPAINT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_compact_info" />
+        </receiver>
+
+        <receiver
+            android:name="slop.miho.chumpy.widget.StripWidget"
+            android:exported="false"
+            android:label="@string/widget_strip_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE_OPTIONS" />
+                <action android:name="slop.miho.chumpy.widget.REPAINT" />
+                <action android:name="slop.miho.chumpy.widget.SPEED_TICK" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_strip_info" />
+        </receiver>
+
+        <receiver
+            android:name="slop.miho.chumpy.widget.ExpandedWidget"
+            android:exported="false"
+            android:label="@string/widget_expanded_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE_OPTIONS" />
+                <action android:name="slop.miho.chumpy.widget.REPAINT" />
+                <action android:name="slop.miho.chumpy.widget.SPEED_TICK" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_expanded_info" />
+        </receiver>
+
         <!--
             Serves the downloaded update APK to the system's package installer: the
             file stays in the app's own storage, the installer reads it through this

@@ -136,12 +136,15 @@ object XrayCore {
     private var pendingUiTx = 0L
     private var pendingNotifRx = 0L
     private var pendingNotifTx = 0L
+    private var pendingWidgetRx = 0L
+    private var pendingWidgetTx = 0L
     private var sessionRx = 0L
     private var sessionTx = 0L
     private val pendingDaily = linkedMapOf<Long, LongArray>()
     private var lastDailyFlush = 0L
     private var lastUiTrafficAt = 0L
     private var lastNotifTrafficAt = 0L
+    private var lastWidgetTrafficAt = 0L
 
     private val coreCallback = object : CoreCallbackHandler {
         override fun startup(): Long {
@@ -246,9 +249,12 @@ object XrayCore {
                 }
                 pendingNotifRx = 0L
                 pendingNotifTx = 0L
+                pendingWidgetRx = 0L
+                pendingWidgetTx = 0L
                 val now = SystemClock.elapsedRealtime()
                 lastUiTrafficAt = now
                 lastNotifTrafficAt = now
+                lastWidgetTrafficAt = now
             }
             isRunning = true
             return null
@@ -401,12 +407,35 @@ object XrayCore {
     }
 
     @Synchronized
+    fun resetWidgetTrafficBaseline() {
+        sampleTraffic()
+        pendingWidgetRx = 0L
+        pendingWidgetTx = 0L
+        lastWidgetTrafficAt = SystemClock.elapsedRealtime()
+    }
+
+    @Synchronized
+    fun sampleWidgetSpeed(): LongArray {
+        sampleTraffic()
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = (if (lastWidgetTrafficAt > 0L) now - lastWidgetTrafficAt else 2_500L).coerceAtLeast(1L)
+        val downBps = pendingWidgetRx * 1_000L / elapsed
+        val upBps = pendingWidgetTx * 1_000L / elapsed
+        pendingWidgetRx = 0L
+        pendingWidgetTx = 0L
+        lastWidgetTrafficAt = now
+        return longArrayOf(downBps, upBps)
+    }
+
+    @Synchronized
     fun sampleTraffic() {
         val delta = queryTrafficBytes()
         pendingUiRx += delta[0]
         pendingUiTx += delta[1]
         pendingNotifRx += delta[0]
         pendingNotifTx += delta[1]
+        pendingWidgetRx += delta[0]
+        pendingWidgetTx += delta[1]
         sessionRx += delta[0]
         sessionTx += delta[1]
         if (delta[0] != 0L || delta[1] != 0L) {

@@ -461,4 +461,16 @@
     <string name="network_auto_switch_cellular">Server for mobile data</string>
     <string name="network_auto_switch_unchanged">Don\'t change</string>
     <string name="network_auto_switch_picker_empty">No available servers</string>
+    <string name="widget_compact_name">Chumpy Compact (2×1)</string>
+    <string name="widget_compact_description">Compact status, active server, ping, and connect toggle.</string>
+    <string name="widget_strip_name">Chumpy Strip (4×1)</string>
+    <string name="widget_strip_description">Server, live speed, ping refresh, subscription summary, and toggle.</string>
+    <string name="widget_expanded_name">Chumpy Dashboard (4×2)</string>
+    <string name="widget_expanded_description">Full dashboard with server, subscription expiry &amp; traffic, live speed, and ping refresh.</string>
+    <string name="widget_no_data">∞ / no data</string>
+    <string name="widget_days_infinite">∞ days</string>
+    <string name="widget_days_left">%1$d d left</string>
+    <string name="widget_ping_title">PING</string>
+    <string name="widget_ping_unit">ms</string>
+    <string name="widget_ping_refresh">Refresh ping</string>
 </resources>

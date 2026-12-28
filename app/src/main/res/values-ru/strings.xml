@@ -460,4 +460,16 @@
     <string name="network_auto_switch_cellular">Сервер для мобильной сети</string>
     <string name="network_auto_switch_unchanged">Не менять</string>
     <string name="network_auto_switch_picker_empty">Нет доступных серверов</string>
+    <string name="widget_compact_name">Chumpy Компактный (2×1)</string>
+    <string name="widget_compact_description">Компактный виджет: статус, сервер, пинг и кнопка подключения.</string>
+    <string name="widget_strip_name">Chumpy Полоса (4×1)</string>
+    <string name="widget_strip_description">Сервер, живая скорость, обновление пинга, остаток подписки и подключение.</string>
+    <string name="widget_expanded_name">Chumpy Панель (4×2)</string>
+    <string name="widget_expanded_description">Расширенный виджет: сервер, дни и трафик подписки, скорость ↓/↑ и пинг.</string>
+    <string name="widget_no_data">∞ / нет данных</string>
+    <string name="widget_days_infinite">∞ дн.</string>
+    <string name="widget_days_left">Осталось %1$d дн.</string>
+    <string name="widget_ping_title">ПИНГ</string>
+    <string name="widget_ping_unit">мс</string>
+    <string name="widget_ping_refresh">Обновить пинг</string>
 </resources>
