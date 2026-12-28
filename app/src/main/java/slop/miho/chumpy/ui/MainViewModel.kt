@@ -146,6 +146,10 @@ data class ServersUiState(
      * counts once, by its link key.
      */
     val totalServers: Int = 0,
+    /** True when all configs across every subscription and group are shown flat. */
+    val unmerged: Boolean = false,
+    /** Source group display names keyed by subscriptionId (or [STANDALONE_SUBSCRIPTION_ID]). */
+    val subscriptionNames: Map<String, String> = emptyMap(),
     /** Whether a real-ping sweep over the list is running (the pull-to-refresh action). */
     val isPinging: Boolean = false,
     /**
@@ -607,37 +611,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun observeProfiles() {
         viewModelScope.launch {
-            selectedSubscriptionId
-                .flatMapLatest { id ->
-                    // The balancer's internals — the outbounds of a config whose routing
-                    // carries a surviving balancer — stay in the store (the balancer's
-                    // members resolve by linkKey at connect) but never stand in the
-                    // list, not even in the reveal mode: they are the group's plumbing,
-                    // its parameters, not servers to pick from. A config presenting the
-                    // same server on its own un-hides the row on the parser's side.
-                    // The standalone group's id is a label for the manual profiles' null
-                    // bucket. The user's own hide — the concealed flag — keeps its rows
-                    // in the store too, but those the reveal mode can call back.
-                    repository.profilesOf(id?.takeUnless { it == STANDALONE_SUBSCRIPTION_ID })
-                        .map { rows -> id to rows }
+            val unmergeFlow = connection.map { it.unmergeConfigs }.distinctUntilChanged()
+            combine(selectedSubscriptionId, unmergeFlow) { id, unmerged -> id to unmerged }
+                .flatMapLatest { (id, unmerged) ->
+                    val rowsFlow = if (unmerged) {
+                        repository.allProfiles()
+                    } else {
+                        repository.profilesOf(id?.takeUnless { it == STANDALONE_SUBSCRIPTION_ID })
+                    }
+                    rowsFlow
+                        .map { rows -> Triple(id, unmerged, rows) }
                         .flowOn(Dispatchers.Default)
                 }
                 .combine(
-                    connection.distinctUntilChangedBy {
-                        listOf(it.selectedSubscriptionId, it.selectedProfileId, it.serversSort, it.autoPing, it.hideDuplicateProfiles)
-                    }
-                ) { (id, rows), selection -> Triple(id, rows, selection) }
-                .collect { (id, rows, selection) ->
+                    combine(
+                        connection.distinctUntilChangedBy {
+                            listOf(
+                                it.selectedSubscriptionId,
+                                it.selectedProfileId,
+                                it.serversSort,
+                                it.autoPing,
+                                it.hideDuplicateProfiles,
+                                it.unmergeConfigs,
+                            )
+                        },
+                        subscriptions,
+                    ) { selection, subs -> selection to subs },
+                ) { (id, unmerged, rows), (selection, subs) ->
+                    QuadProfileInput(id, unmerged, rows, selection, subs)
+                }
+                .collect { (id, unmerged, rows, selection, subs) ->
                     val requested = selection.selectedSubscriptionId
                     val selectedProfileId = selection.selectedProfileId
                     val sortMode = selection.serversSort
-                    if (requested != null && requested != id &&
-                        (requested == STANDALONE_SUBSCRIPTION_ID || subscriptions.value.any { it.id == requested })) {
+                    if (!unmerged && requested != null && requested != id &&
+                        (requested == STANDALONE_SUBSCRIPTION_ID || subs.any { it.id == requested })) {
                         return@collect
                     }
-                    val (visible, concealed, totalServers) = withContext(Dispatchers.Default) {
+                    val standaloneName = app.getString(R.string.standalone_name)
+                    val (visible, concealed, totalServers, subNames) = withContext(Dispatchers.Default) {
                         val sort = sortMode.comparator()
-                        val displayed = if (selection.hideDuplicateProfiles) {
+                        val displayed = if (unmerged) {
+                            // Unmerged mode expands every config individually with no deduplication.
+                            rows.filterNot { it.hidden || it.concealed }
+                        } else if (selection.hideDuplicateProfiles) {
                             rows.filterNot { it.hidden || it.concealed }
                                 .sortedByDescending { if (it.id == selectedProfileId) 2 else if (it.pinned) 1 else 0 }
                                 .distinctBy { profile ->
@@ -648,28 +665,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     else listOf(profile.linkKey.ifBlank { profile.computeLinkKey() }, profile.routingRules, profile.geodataSources)
                                 }
                         } else rows.filterNot { it.hidden || it.concealed }
-                        Triple(
+                        val count = if (unmerged) {
+                            rows.count { !it.hidden }
+                        } else {
+                            rows.filter { it.type != ProfileType.BALANCER }.distinctBy { it.linkKey }.size
+                        }
+                        val names = if (unmerged) {
+                            buildMap {
+                                put(STANDALONE_SUBSCRIPTION_ID, standaloneName)
+                                subs.forEach { put(it.id, it.name.ifBlank { it.url }) }
+                            }
+                        } else emptyMap()
+                        QuadProfileOutput(
                             displayed.sortedWith(sort),
                             rows.filter { it.concealed && !it.hidden }.sortedWith(sort),
-                            rows.filter { it.type != ProfileType.BALANCER }.distinctBy { it.linkKey }.size,
+                            count,
+                            names,
                         )
                     }
-                    // Sorting runs off the main thread. The user may have switched profiles meanwhile.
+                    // Sorting runs off the main thread. The user may have switched profiles or mode meanwhile.
                     val latest = connection.value
-                    if (id != selectedSubscriptionId.value || latest.selectedSubscriptionId != requested ||
-                        latest.selectedProfileId != selectedProfileId) return@collect
+                    if (latest.unmergeConfigs != unmerged) return@collect
+                    if (!unmerged && (id != selectedSubscriptionId.value || latest.selectedSubscriptionId != requested ||
+                            latest.selectedProfileId != selectedProfileId)) return@collect
+                    if (unmerged && latest.selectedProfileId != selectedProfileId) return@collect
                     if (visible.none { it.id == selectedProfileId } && visible.isNotEmpty()) {
+                        val fallback = visible.first()
                         ConnectionStore.update(app) { current ->
-                            if (current.selectedSubscriptionId == requested && current.selectedProfileId == selectedProfileId)
-                                current.copy(selectedProfileId = visible.first().id)
-                            else current
+                            if (current.selectedProfileId == selectedProfileId &&
+                                (unmerged || current.selectedSubscriptionId == requested)) {
+                                current.copy(
+                                    selectedProfileId = fallback.id,
+                                    selectedSubscriptionId = if (unmerged) {
+                                        fallback.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID
+                                    } else current.selectedSubscriptionId,
+                                )
+                            } else current
                         }
                     }
                     _servers.update { state ->
-                        state.copy(profiles = visible, concealed = concealed,
-                            sort = sortMode, totalServers = totalServers,
+                        state.copy(
+                            profiles = visible,
+                            concealed = concealed,
+                            sort = sortMode,
+                            totalServers = totalServers,
+                            unmerged = unmerged,
+                            subscriptionNames = subNames,
                             selectedProfileId = visible.firstOrNull { it.id == connection.value.selectedProfileId }?.id
-                                ?: visible.firstOrNull()?.id)
+                                ?: visible.firstOrNull()?.id,
+                        )
                     }
                     if (selection.autoPing && visible.any { it.needsAutomaticPing() }) {
                         startServerSweep(SweepTrigger.START)
@@ -677,6 +721,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
     }
+
+    private data class QuadProfileInput(
+        val id: String?,
+        val unmerged: Boolean,
+        val rows: List<ProfileEntity>,
+        val selection: ConnectionSettings,
+        val subs: List<SubscriptionEntity>,
+    )
+
+    private data class QuadProfileOutput(
+        val visible: List<ProfileEntity>,
+        val concealed: List<ProfileEntity>,
+        val totalServers: Int,
+        val subNames: Map<String, String>,
+    )
 
     init {
         // The app filter lives outside the config — it rides the TUN interface itself —
@@ -919,11 +978,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val reconnect = state == TunnelState.UP || state == TunnelState.CONNECTING
         if (connection.value.selectedProfileId == id &&
             (!reconnect || (state == TunnelState.UP && activeIdentity.value?.profile?.id == id))) return
-        ConnectionStore.update(app) { it.copy(selectedProfileId = id) }
+        val picked = _servers.value.profiles.firstOrNull { it.id == id }
+        val targetSubId = picked?.let { it.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID }
+        ConnectionStore.update(app) {
+            it.copy(
+                selectedProfileId = id,
+                selectedSubscriptionId = targetSubId ?: it.selectedSubscriptionId,
+            )
+        }
         // The pick is a use: the "last used" order remembers which hand the user played.
         viewModelScope.launch { repository.setProfileLastUsed(id, System.currentTimeMillis()) }
         if (reconnect) {
-            applyConfigAndConnect(_servers.value.profiles.firstOrNull { it.id == id })
+            applyConfigAndConnect(picked)
         }
     }
 
@@ -1191,8 +1257,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             (targetProfileIds == null || it.id in targetProfileIds) && (!onlyPending || it.needsAutomaticPing())
         }
         if (targets.isEmpty()) return
+        val unmerged = _servers.value.unmerged
         val subscriptionId = targets.first().subscriptionId
-        if (subscriptionId != selectedSubscriptionId.value?.takeUnless { it == STANDALONE_SUBSCRIPTION_ID }) return
+        if (!unmerged && subscriptionId != selectedSubscriptionId.value?.takeUnless { it == STANDALONE_SUBSCRIPTION_ID }) return
         sweepTrigger = trigger
         val generation = ++sweepGeneration
         sweepJob?.cancel()
@@ -1219,21 +1286,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var reachable = 0
             try {
                 val testUrl = connection.value.delayTestUrl
-                val allRows = repository.profilesOf(subscriptionId).first()
+                val allRows = if (unmerged) {
+                    repository.allProfilesOnce()
+                } else {
+                    repository.profilesOf(subscriptionId).first()
+                }
                 val balancers = targets.filter { it.type == ProfileType.BALANCER }
                     .associateWith { balancer ->
                         balancer.resolveBalancerMembers(allRows)
                     }
                 val profiles = (targets.filter { it.type != ProfileType.BALANCER } + balancers.values.flatten())
                     .distinctBy { it.id }
-                val parallelism = if (allRows.count { it.type != ProfileType.BALANCER } > LARGE_PING_LIST_THRESHOLD) {
+                val parallelism = if (unmerged || allRows.count { it.type != ProfileType.BALANCER } > LARGE_PING_LIST_THRESHOLD) {
                     BULK_PING_CONCURRENCY
                 } else {
                     REGULAR_PING_CONCURRENCY
                 }
                 val queue = withContext(Dispatchers.Default) { serverProbeQueue(profiles) }
                 Log.i("Chumpy/Ping", "Sweep $generation started: trigger=$trigger, targets=${targets.size}, probes=${queue.size}, parallelism=$parallelism")
-                val largeList = parallelism > REGULAR_PING_CONCURRENCY
+                val largeList = false
                 val retryTimeout = targetProfileIds?.size == 1 || queue.size <= REGULAR_PING_CONCURRENCY
                 coroutineScope {
                     val results = Channel<Pair<String, Long?>>(Channel.UNLIMITED)
@@ -1629,8 +1700,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
 
     private companion object {
-        const val REGULAR_PING_CONCURRENCY = 10
-        const val BULK_PING_CONCURRENCY = 20
+        // Bounded concurrency keeps the UI responsive during large/unmerged sweeps.
+        const val REGULAR_PING_CONCURRENCY = 6
+        const val BULK_PING_CONCURRENCY = 6
         const val LARGE_PING_LIST_THRESHOLD = 45
 
         /** The graph window: history older than this falls off the left edge. */

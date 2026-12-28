@@ -116,4 +116,18 @@ class StoreRegressionTest {
         assertTrue(TrafficFormat.formatDualRate(1_500_000L, 512L).contains("↑"))
     }
 
+    @Test
+    fun `unmergeConfigs defaults to false and survives snapshot roundtrip`() {
+        val context = RuntimeEnvironment.getApplication()
+        AtomicSnapshot.write(
+            context.getFileStreamPath("connection-settings.json"),
+            JSONObject().put("routing_mode", "GLOBAL").toString(),
+        )
+        assertFalse(ConnectionStore.current(context).unmergeConfigs)
+        ConnectionStore.update(context) { it.copy(unmergeConfigs = true) }
+        assertTrue(ConnectionStore.current(context).unmergeConfigs)
+        ConnectionStore.update(context) { it.copy(unmergeConfigs = false) }
+        assertFalse(ConnectionStore.current(context).unmergeConfigs)
+    }
+
 }

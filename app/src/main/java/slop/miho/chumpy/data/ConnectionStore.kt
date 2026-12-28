@@ -69,6 +69,8 @@ data class ConnectionSettings(
     val autoPing: Boolean = false,
     val pingOnNetworkChange: Boolean = false,
     val hideDuplicateProfiles: Boolean = false,
+    /** Expand all configs from every subscription and group into one flat list. */
+    val unmergeConfigs: Boolean = false,
     /** Packages the tunnel leaves alone — the per-app bypass list, v2rayNG's arrangement. */
     val bypassedApps: Set<String> = emptySet(),
     /** The per-app proxy's own master switch: off, and the whole list stops applying. */
@@ -170,6 +172,7 @@ object ConnectionStore {
             autoPing = json.optBoolean(KEY_PING_START, legacyPing(context, json.optBoolean("auto_ping", true))),
             pingOnNetworkChange = json.optBoolean(KEY_PING_NETWORK, legacyPing(context, json.optBoolean("auto_ping", true))),
             hideDuplicateProfiles = json.optBoolean("hide_duplicate_profiles", false),
+            unmergeConfigs = json.optBoolean(KEY_UNMERGE_CONFIGS, false),
             perAppEnabled = json.optBoolean(KEY_PER_APP, true),
             perAppOnly = json.optBoolean(KEY_PER_APP_ONLY, false),
             autoReconnect = json.optBoolean(KEY_AUTO_RECONNECT, false),
@@ -206,6 +209,7 @@ object ConnectionStore {
             .put(KEY_PING_START, settings.autoPing)
             .put(KEY_PING_NETWORK, settings.pingOnNetworkChange)
             .put("hide_duplicate_profiles", settings.hideDuplicateProfiles)
+            .put(KEY_UNMERGE_CONFIGS, settings.unmergeConfigs)
             .put(KEY_BYPASS_APPS, JSONArray(settings.bypassedApps.sorted()))
             .put(KEY_PER_APP, settings.perAppEnabled)
             .put(KEY_PER_APP_ONLY, settings.perAppOnly)
@@ -240,6 +244,7 @@ object ConnectionStore {
             autoPing = prefs.getBoolean(KEY_PING_START, legacyPing(context, prefs.getBoolean("auto_ping", true))),
             pingOnNetworkChange = prefs.getBoolean(KEY_PING_NETWORK, legacyPing(context, prefs.getBoolean("auto_ping", true))),
             hideDuplicateProfiles = prefs.getBoolean("hide_duplicate_profiles", false),
+            unmergeConfigs = prefs.getBoolean(KEY_UNMERGE_CONFIGS, false),
             perAppEnabled = prefs.getBoolean(KEY_PER_APP, true),
             perAppOnly = prefs.getBoolean(KEY_PER_APP_ONLY, false),
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),
@@ -274,6 +279,7 @@ object ConnectionStore {
             .putBoolean(KEY_PING_START, settings.autoPing)
             .putBoolean(KEY_PING_NETWORK, settings.pingOnNetworkChange)
             .putBoolean("hide_duplicate_profiles", settings.hideDuplicateProfiles)
+            .putBoolean(KEY_UNMERGE_CONFIGS, settings.unmergeConfigs)
             .putBoolean(KEY_PER_APP, settings.perAppEnabled)
             .putBoolean(KEY_PER_APP_ONLY, settings.perAppOnly)
             .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnect)
@@ -321,6 +327,7 @@ object ConnectionStore {
     private const val KEY_ROUTING = "routing_mode"
     private const val KEY_SERVERS_SORT = "servers_sort"
     private const val KEY_TEST_URL = "delay_test_url"
+    private const val KEY_UNMERGE_CONFIGS = "unmerge_configs"
     private const val KEY_BYPASS_APPS = "bypassed_apps"
     private const val KEY_PER_APP = "per_app_enabled"
     private const val KEY_PER_APP_ONLY = "per_app_only"

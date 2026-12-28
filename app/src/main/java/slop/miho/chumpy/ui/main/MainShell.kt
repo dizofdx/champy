@@ -851,6 +851,7 @@ private fun ShellDestinationPage(
                     onToggleAutoUpdate = onToggleAutoUpdate,
                     onSelect = onSelect,
                     onSortServers = onSortServers,
+                    onToggleUnmerge = { onChangeConnection { it.copy(unmergeConfigs = !it.unmergeConfigs) } },
                 )
             }
             MainTab.STATS -> {

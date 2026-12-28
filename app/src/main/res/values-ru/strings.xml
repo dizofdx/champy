@@ -433,6 +433,10 @@
     <string name="settings_auto_ping_network_only">Только при смене сети</string>
     <string name="settings_hide_duplicate_profiles">Скрывать одинаковые профили</string>
     <string name="settings_hide_duplicate_profiles_hint">Объединять одинаковые подключения и группы автовыбора в списке</string>
+    <string name="settings_unmerge_configs">Разъединять конфиги</string>
+    <string name="settings_unmerge_configs_hint">Разворачивать все конфиги из всех подписок и групп в один плоский список</string>
+    <string name="servers_unmerge_action">Разъединять конфиги</string>
+    <string name="servers_unmerged_all">Все конфиги</string>
     <string name="servers_search_action">Поиск и фильтры</string>
     <string name="servers_search_hint">Поиск сервера или страны…</string>
     <string name="servers_search_clear">Очистить поиск</string>

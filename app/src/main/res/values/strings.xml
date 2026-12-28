@@ -434,6 +434,10 @@
     <string name="settings_auto_ping_network_only">Only when the network changes</string>
     <string name="settings_hide_duplicate_profiles">Hide duplicate profiles</string>
     <string name="settings_hide_duplicate_profiles_hint">Combine identical connections and auto-selection groups in the list</string>
+    <string name="settings_unmerge_configs">Unmerge configs</string>
+    <string name="settings_unmerge_configs_hint">Expand every config from all subscriptions and groups into one flat list</string>
+    <string name="servers_unmerge_action">Unmerge configs</string>
+    <string name="servers_unmerged_all">All configs</string>
     <string name="servers_search_action">Search and filter</string>
     <string name="servers_search_hint">Search server or region…</string>
     <string name="servers_search_clear">Clear search</string>

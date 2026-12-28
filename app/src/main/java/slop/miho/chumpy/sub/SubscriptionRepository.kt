@@ -73,6 +73,10 @@ class SubscriptionRepository(
     fun profilesOf(subscriptionId: String?): Flow<List<ProfileEntity>> =
         profiles.bySubscription(subscriptionId)
 
+    fun allProfiles(): Flow<List<ProfileEntity>> = profiles.all()
+
+    suspend fun allProfilesOnce(): List<ProfileEntity> = profiles.allOnce()
+
     suspend fun subscriptionById(id: String): SubscriptionEntity? = subscriptions.byId(id)
 
     suspend fun profileById(id: String): ProfileEntity? = profiles.byId(id)

@@ -1010,9 +1010,19 @@ fun ConnectionScreen(
         )
         SettingsGroup(
             {
+                ToggleRow(
+                    title = stringResource(R.string.settings_unmerge_configs),
+                    supporting = stringResource(R.string.settings_unmerge_configs_hint),
+                    icon = R.drawable.ic_unmerge,
+                    checked = connection.unmergeConfigs,
+                    onChange = { enabled -> onChangeConnection { it.copy(unmergeConfigs = enabled) } },
+                )
+            },
+            {
                 ToggleRow(title = stringResource(R.string.settings_hide_duplicate_profiles),
                     supporting = stringResource(R.string.settings_hide_duplicate_profiles_hint),
                     icon = R.drawable.ic_servers, checked = connection.hideDuplicateProfiles,
+                    enabled = !connection.unmergeConfigs,
                     onChange = { enabled -> onChangeConnection { it.copy(hideDuplicateProfiles = enabled) } })
             },
             {

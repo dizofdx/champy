@@ -224,6 +224,7 @@ fun ServersScreen(
     onToggleAutoUpdate: (String, Boolean) -> Unit,
     onSelect: (String) -> Unit,
     onSortServers: (ServersSort) -> Unit,
+    onToggleUnmerge: () -> Unit = {},
 ) {
     // The subscription dropdown's open state; survives page switches so a dialog opened
     // from an unfolded card still has its list waiting behind it.
@@ -240,23 +241,24 @@ fun ServersScreen(
     }
 
     // The reveal mode's own flag — the header's chip drives it. Keyed to the selected
-    // subscription: switching groups closes the curtain, the next one opens with its
-    // own hidden ones out of sight again.
-    var revealConcealed by rememberSaveable(selectedSubscription?.id) { mutableStateOf(false) }
-    var searchExpanded by rememberSaveable(selectedSubscription?.id) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(selectedSubscription?.id) { mutableStateOf("") }
-    var protocolFilter by rememberSaveable(selectedSubscription?.id) { mutableStateOf("") }
-    var aliveOnly by rememberSaveable(selectedSubscription?.id) { mutableStateOf(false) }
+    // subscription (or flat mode): switching groups closes the curtain, the next one opens
+    // with its own hidden ones out of sight again.
+    val listScopeKey = if (state.unmerged) "__unmerged__" else selectedSubscription?.id
+    var revealConcealed by rememberSaveable(listScopeKey) { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable(listScopeKey) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(listScopeKey) { mutableStateOf("") }
+    var protocolFilter by rememberSaveable(listScopeKey) { mutableStateOf("") }
+    var aliveOnly by rememberSaveable(listScopeKey) { mutableStateOf(false) }
     val context = LocalContext.current
     val uiSettings = LocalUiSettings.current
     val hasActiveFilter = searchQuery.isNotBlank() || protocolFilter.isNotEmpty() || aliveOnly
-    var selection by rememberSaveable(selectedSubscription?.id) { mutableStateOf<List<String>?>(null) }
-    var confirmingSelection by rememberSaveable(selectedSubscription?.id) { mutableStateOf(false) }
+    var selection by rememberSaveable(listScopeKey) { mutableStateOf<List<String>?>(null) }
+    var confirmingSelection by rememberSaveable(listScopeKey) { mutableStateOf(false) }
     val baseRows = remember(state.profiles, state.concealed, revealConcealed, state.sort) {
         if (revealConcealed) (state.profiles + state.concealed).sortedWith(state.sort.comparator())
         else state.profiles
     }
-    val rows = remember(baseRows, searchQuery, protocolFilter, aliveOnly, uiSettings.maskAddresses) {
+    val rows = remember(baseRows, searchQuery, protocolFilter, aliveOnly, uiSettings.maskAddresses, state.unmerged, state.subscriptionNames) {
         val query = searchQuery.trim()
         if (query.isEmpty() && protocolFilter.isEmpty() && !aliveOnly) {
             baseRows
@@ -268,15 +270,19 @@ fun ServersScreen(
                     else -> true
                 }
                 val matchesAlive = !aliveOnly || (profile.testDelayMillis ?: -1L) >= 0L
+                val sourceName = if (state.unmerged) {
+                    state.subscriptionNames[profile.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID].orEmpty()
+                } else ""
                 val matchesQuery = query.isEmpty() ||
                     profile.remarks.contains(query, ignoreCase = true) ||
                     (!uiSettings.maskAddresses && profile.server.contains(query, ignoreCase = true)) ||
-                    profile.type.name.contains(query, ignoreCase = true)
+                    profile.type.name.contains(query, ignoreCase = true) ||
+                    sourceName.contains(query, ignoreCase = true)
                 matchesProto && matchesAlive && matchesQuery
             }
         }
     }
-    val manualConfigs = selectedSubscription?.id == STANDALONE_SUBSCRIPTION_ID
+    val manualConfigs = !state.unmerged && selectedSubscription?.id == STANDALONE_SUBSCRIPTION_ID
     val selectableIds = remember(rows, manualConfigs) {
         if (manualConfigs) rows.filter { it.subscriptionId == null }.mapTo(linkedSetOf()) { it.id } else emptySet()
     }
@@ -564,6 +570,7 @@ fun ServersScreen(
                                             s.copy(compactServerList = !s.compactServerList)
                                         }
                                     },
+                                    onToggleUnmerge = onToggleUnmerge,
                                     onPing = onPing)
                                 AnimatedVisibility(
                                     visible = searchExpanded && (state.profiles.isNotEmpty() || state.concealed.isNotEmpty()),
@@ -637,7 +644,7 @@ fun ServersScreen(
                     // While the fold stands or settles the spring steps aside — see
                     // [movesSettled] — so the rows never chase the fold's own clock.
                     Box(Modifier
-                        .then(if (movesSettled && !(state.isPinging && state.sort == ServersSort.PING)) {
+                        .then(if (movesSettled && rows.size <= 100 && !(state.isPinging && state.sort == ServersSort.PING)) {
                             Modifier.animateItem(placementSpec = motion.defaultSpatialSpec())
                         } else {
                             Modifier
@@ -647,6 +654,9 @@ fun ServersScreen(
                             canFocus = !out
                             onEnter = { if (out) cancelFocusChange() }
                         }) {
+                        val sourceBadge = if (state.unmerged) {
+                            state.subscriptionNames[profile.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID]
+                        } else null
                         ServerGroupRow(
                             profile = profile,
                             index = index,
@@ -654,6 +664,7 @@ fun ServersScreen(
                             selectedId = state.selectedProfileId,
                             flagStyle = flagStyle,
                             tunnelUp = tunnelUp,
+                            sourceBadge = sourceBadge,
                             onSelect = onSelect,
                             onPingServer = onPingServer,
                             onDelete = { onDeleteManualProfile(setOf(it.id)) },
@@ -727,6 +738,7 @@ private fun ServersHeader(
     onToggleSearch: () -> Unit = {},
     compactMode: Boolean = false,
     onToggleCompact: () -> Unit = {},
+    onToggleUnmerge: () -> Unit = {},
     onPing: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -785,6 +797,20 @@ private fun ServersHeader(
                     onClick = onToggleReveal,
                 )
             }
+        }
+        Box(Modifier.graphicsLayer { this.alpha = alpha }) {
+            InfoChip(
+                value = if (state.unmerged) stringResource(R.string.servers_unmerged_all) else "",
+                icon = R.drawable.ic_unmerge,
+                description = stringResource(R.string.servers_unmerge_action),
+                container = (if (state.unmerged) colors.secondaryContainer else colors.surfaceContainerLow)
+                    .withSurfaceOpacity(),
+                content = if (state.unmerged) colors.onSecondaryContainer else colors.onSurface,
+                onClick = {
+                    poke()
+                    onToggleUnmerge()
+                },
+            )
         }
         if (state.profiles.isNotEmpty()) {
             Box(Modifier.graphicsLayer { this.alpha = alpha }) {
@@ -2612,6 +2638,7 @@ private fun ServerGroupRow(
     selectedId: String?,
     flagStyle: FlagStyle,
     tunnelUp: Boolean,
+    sourceBadge: String? = null,
     onSelect: (String) -> Unit,
     onPingServer: (String) -> Unit,
     onDelete: (ProfileEntity) -> Unit,
@@ -2655,6 +2682,7 @@ private fun ServerGroupRow(
         onToggleSelection = onToggleSelection,
         flagStyle = flagStyle,
         tunnelUp = tunnelUp,
+        sourceBadge = sourceBadge,
         // A concealed row, called back by the chip, stands where it always
         // stood but stays out of play: the tap that would pick it does
         // nothing — the menu's own Показать is its way back.
@@ -2800,6 +2828,7 @@ private fun ServerRow(
     onToggleSelection: (Boolean) -> Unit,
     flagStyle: FlagStyle,
     tunnelUp: Boolean,
+    sourceBadge: String? = null,
     onSelect: () -> Unit,
     // The long press's own door — always open, unlike the menu it opens: the menu's
     // plumbing is born on first use (see ServerGroupRow), so the press can't ride on it.
@@ -3039,6 +3068,13 @@ private fun ServerRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (compact && !sourceBadge.isNullOrBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            SourceGroupBadge(
+                                text = sourceBadge,
+                                selected = selected,
+                            )
+                        }
                         // The last real ping with 3-tier quality dot: green (<120 ms),
                         // amber (120..300 ms), red (>300 ms or unreachable).
                         run {
@@ -3076,31 +3112,43 @@ private fun ServerRow(
                         }
                     }
                     if (!compact) {
-                        Text(
-                            text = if (profile.type == ProfileType.BALANCER) {
-                                // The balancer's own line: how wide it picks, and how.
-                                listOfNotNull(
-                                    pluralStringResource(
-                                        R.plurals.servers_balancer_members,
-                                        profile.balancerMemberKeys.size,
-                                        profile.balancerMemberKeys.size,
-                                    ),
-                                    balancerStrategyLabel(profile),
-                                ).joinToString("  ·  ")
-                            } else {
-                                // The addresses' curtain: the protocol keeps its name, the
-                                // endpoint keeps out of sight — no placeholder stands in,
-                                // the line just ends where the address began.
-                                listOfNotNull(
-                                    protocolLabel(profile),
-                                    if (masked) null else "${profile.server}:${profile.serverPort}",
-                                ).joinToString("  ·  ")
-                            },
-                            color = supportingColor,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!sourceBadge.isNullOrBlank()) {
+                                SourceGroupBadge(
+                                    text = sourceBadge,
+                                    selected = selected,
+                                )
+                            }
+                            Text(
+                                text = if (profile.type == ProfileType.BALANCER) {
+                                    // The balancer's own line: how wide it picks, and how.
+                                    listOfNotNull(
+                                        pluralStringResource(
+                                            R.plurals.servers_balancer_members,
+                                            profile.balancerMemberKeys.size,
+                                            profile.balancerMemberKeys.size,
+                                        ),
+                                        balancerStrategyLabel(profile),
+                                    ).joinToString("  ·  ")
+                                } else {
+                                    // The addresses' curtain: the protocol keeps its name, the
+                                    // endpoint keeps out of sight — no placeholder stands in,
+                                    // the line just ends where the address began.
+                                    listOfNotNull(
+                                        protocolLabel(profile),
+                                        if (masked) null else "${profile.server}:${profile.serverPort}",
+                                    ).joinToString("  ·  ")
+                                },
+                                color = supportingColor,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                 }
                 // The concealed row's own mark: the slashed eye at the end, the chip's
@@ -3180,6 +3228,30 @@ private fun ServerRow(
                 )
             }
         }
+    }
+}
+
+/** Compact badge showing the source subscription or group when unmerged mode is on. */
+@Composable
+private fun SourceGroupBadge(
+    text: String,
+    selected: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = (if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondaryContainer.copy(alpha = 0.72f)),
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSecondaryContainer,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 112.dp)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 
