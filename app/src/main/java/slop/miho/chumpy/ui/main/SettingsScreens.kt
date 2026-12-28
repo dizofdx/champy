@@ -46,8 +46,11 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import slop.miho.chumpy.ui.components.controllerWindowInput
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -85,6 +89,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,7 +148,13 @@ import slop.miho.chumpy.ui.components.TriangleTilePolygon
 import slop.miho.chumpy.ui.components.TriangleTileRingPath
 import slop.miho.chumpy.ui.components.AccentRow
 import slop.miho.chumpy.ui.components.CountryFlag
+import slop.miho.chumpy.ui.components.EmojiFlag
 import slop.miho.chumpy.ui.components.RainbowFlag
+import slop.miho.chumpy.ui.components.splitLeadingFlag
+import slop.miho.chumpy.db.ProfileEntity
+import slop.miho.chumpy.db.ProfileType
+import slop.miho.chumpy.db.STANDALONE_SUBSCRIPTION_ID
+import slop.miho.chumpy.db.displayLabel
 import slop.miho.chumpy.ui.components.focusRing
 import slop.miho.chumpy.ui.components.pressBounce
 import slop.miho.chumpy.ui.components.rememberHapticPoke
@@ -857,6 +868,12 @@ fun ConnectionScreen(
                 )
             },
         )
+        NetworkAutoSwitchGroup(
+            connection = connection,
+            flagStyle = flagStyle,
+            maskAddresses = settings.maskAddresses,
+            onChangeConnection = onChangeConnection,
+        )
         SettingsGroup(
             {
                 ToggleRow(
@@ -1036,6 +1053,297 @@ fun ConnectionScreen(
         // and HWID settings — live in the subscription row's own menu on the servers
         // screen, next to the pin and the delete.
     }
+}
+
+@Composable
+private fun NetworkAutoSwitchGroup(
+    connection: slop.miho.chumpy.data.ConnectionSettings,
+    flagStyle: FlagStyle,
+    maskAddresses: Boolean,
+    onChangeConnection: ((slop.miho.chumpy.data.ConnectionSettings) -> slop.miho.chumpy.data.ConnectionSettings) -> Unit,
+) {
+    val allProfilesFlow = remember { Graph.subscriptions.allProfiles() }
+    val allSubsFlow = remember { Graph.subscriptions.subscriptions() }
+    val rawProfiles by allProfilesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val subscriptions by allSubsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val standaloneName = stringResource(R.string.standalone_name)
+    val subNames = remember(subscriptions, standaloneName) {
+        buildMap {
+            put(STANDALONE_SUBSCRIPTION_ID, standaloneName)
+            subscriptions.forEach { put(it.id, it.name.ifBlank { it.url }) }
+        }
+    }
+    val profiles = remember(rawProfiles) {
+        rawProfiles.filter {
+            !it.hidden && !it.concealed &&
+                it.type != ProfileType.NAIVE &&
+                it.network.lowercase() !in setOf("http", "h2")
+        }
+    }
+    var pickingFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val unchangedLabel = stringResource(R.string.network_auto_switch_unchanged)
+    val unknownLabel = stringResource(R.string.notif_profile_unknown)
+    fun labelOf(profileId: String?): String {
+        if (profileId.isNullOrBlank()) return unchangedLabel
+        val profile = profiles.firstOrNull { it.id == profileId } ?: return unchangedLabel
+        val name = profile.displayLabel(maskAddresses).ifBlank { unknownLabel }
+        val group = subNames[profile.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID]
+        return if (!group.isNullOrBlank()) "$name · $group" else name
+    }
+
+    pickingFor?.let { target ->
+        val isWifi = target == "WIFI"
+        val currentId = if (isWifi) connection.wifiProfileId else connection.cellularProfileId
+        NetworkServerPickerDialog(
+            title = stringResource(
+                if (isWifi) R.string.network_auto_switch_wifi else R.string.network_auto_switch_cellular,
+            ),
+            profiles = profiles,
+            subscriptionNames = subNames,
+            selectedProfileId = currentId,
+            flagStyle = flagStyle,
+            maskAddresses = maskAddresses,
+            onPick = { pickedId ->
+                onChangeConnection {
+                    if (isWifi) it.copy(wifiProfileId = pickedId)
+                    else it.copy(cellularProfileId = pickedId)
+                }
+                pickingFor = null
+            },
+            onDismiss = { pickingFor = null },
+        )
+    }
+
+    SettingsGroup(
+        {
+            ToggleRow(
+                title = stringResource(R.string.network_auto_switch_title),
+                supporting = stringResource(
+                    if (connection.networkAutoSwitchEnabled) R.string.network_auto_switch_on
+                    else R.string.network_auto_switch_off,
+                ),
+                icon = R.drawable.ic_swap_horizontal,
+                checked = connection.networkAutoSwitchEnabled,
+                onChange = { enabled ->
+                    onChangeConnection { it.copy(networkAutoSwitchEnabled = enabled) }
+                },
+            )
+        },
+        {
+            NetworkTargetRow(
+                title = stringResource(R.string.network_auto_switch_wifi),
+                supporting = labelOf(connection.wifiProfileId),
+                icon = R.drawable.ic_wifi,
+                enabled = connection.networkAutoSwitchEnabled,
+                onClick = { pickingFor = "WIFI" },
+            )
+        },
+        {
+            NetworkTargetRow(
+                title = stringResource(R.string.network_auto_switch_cellular),
+                supporting = labelOf(connection.cellularProfileId),
+                icon = R.drawable.ic_cell_tower,
+                enabled = connection.networkAutoSwitchEnabled,
+                onClick = { pickingFor = "CELLULAR" },
+            )
+        },
+    )
+}
+
+@Composable
+private fun NetworkTargetRow(
+    title: String,
+    supporting: String,
+    @DrawableRes icon: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val poke = rememberHapticPoke()
+    var taps by remember { mutableIntStateOf(0) }
+    var rowFocused by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+            .onFocusChanged { rowFocused = it.isFocused }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+            ) {
+                poke()
+                taps++
+                onClick()
+            }
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = supporting,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(modifier = Modifier.pressBounce(pressed, taps)) {
+            LinkIconTile(icon = icon, pressed = pressed, focused = { rowFocused })
+        }
+    }
+}
+
+@Composable
+private fun NetworkServerPickerDialog(
+    title: String,
+    profiles: List<ProfileEntity>,
+    subscriptionNames: Map<String, String>,
+    selectedProfileId: String?,
+    flagStyle: FlagStyle,
+    maskAddresses: Boolean,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val poke = rememberHapticPoke()
+    WallpaperAlertDialog(
+        modifier = Modifier.controllerWindowInput(onDismiss),
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "__none__") {
+                    val selected = selectedProfileId == null
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+                        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                        onClick = { poke(); onPick(null) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_block),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.network_auto_switch_unchanged),
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (profiles.isEmpty()) {
+                    item(key = "__empty__") {
+                        Text(
+                            text = stringResource(R.string.network_auto_switch_picker_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    items(profiles, key = { it.id }) { profile ->
+                        val selected = profile.id == selectedProfileId
+                        val (flag, stripped) = remember(profile.remarks, profile.server, maskAddresses) {
+                            splitLeadingFlag(profile.displayLabel(maskAddresses))
+                        }
+                        val label = stripped.ifBlank {
+                            if (maskAddresses) stringResource(R.string.notif_profile_unknown) else profile.server
+                        }
+                        val source = subscriptionNames[profile.subscriptionId ?: STANDALONE_SUBSCRIPTION_ID]
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) colors.primaryContainer else colors.surfaceContainerHigh,
+                            contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                            onClick = { poke(); onPick(profile.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                    if (flag != null && flagStyle != FlagStyle.GLOBE) {
+                                        EmojiFlag(
+                                            emoji = flag,
+                                            twemoji = flagStyle == FlagStyle.TWEMOJI,
+                                        )
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_public),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!source.isNullOrBlank()) {
+                                        Text(
+                                            text = source,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) {
+                                                colors.onPrimaryContainer.copy(alpha = 0.78f)
+                                            } else {
+                                                colors.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (selected) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_check),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.subscription_cancel))
+            }
+        },
+    )
 }
 
 /**

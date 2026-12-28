@@ -454,4 +454,11 @@
     <string name="connection_notification_speed">Live speed in notification</string>
     <string name="connection_notification_speed_on">Showing ↓ / ↑ speed while the screen is on</string>
     <string name="connection_notification_speed_off">Only server name and uptime in the VPN notification</string>
+    <string name="network_auto_switch_title">Auto-switch by network</string>
+    <string name="network_auto_switch_on">Switch server automatically when Wi-Fi or mobile data takes over</string>
+    <string name="network_auto_switch_off">Keep the current server when switching between Wi-Fi and mobile data</string>
+    <string name="network_auto_switch_wifi">Server for Wi-Fi</string>
+    <string name="network_auto_switch_cellular">Server for mobile data</string>
+    <string name="network_auto_switch_unchanged">Don\'t change</string>
+    <string name="network_auto_switch_picker_empty">No available servers</string>
 </resources>

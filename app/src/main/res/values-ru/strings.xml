@@ -453,4 +453,11 @@
     <string name="connection_notification_speed">Живая скорость в уведомлении</string>
     <string name="connection_notification_speed_on">Показывать ↓ / ↑ в шторке, пока экран включён</string>
     <string name="connection_notification_speed_off">Только имя сервера и время работы в уведомлении VPN</string>
+    <string name="network_auto_switch_title">Автопереключение по сети</string>
+    <string name="network_auto_switch_on">Автоматически менять сервер при переходе Wi-Fi ↔ Мобильная сеть</string>
+    <string name="network_auto_switch_off">Сохранять текущий сервер при смене типа сети</string>
+    <string name="network_auto_switch_wifi">Сервер для Wi-Fi</string>
+    <string name="network_auto_switch_cellular">Сервер для мобильной сети</string>
+    <string name="network_auto_switch_unchanged">Не менять</string>
+    <string name="network_auto_switch_picker_empty">Нет доступных серверов</string>
 </resources>

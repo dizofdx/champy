@@ -289,6 +289,19 @@ class ChumpyVpnService : VpnService() {
     @Volatile
     private var watching = false
 
+    @Volatile
+    private var transportWatching = false
+
+    private val physicalTransports = HashMap<Network, PhysicalTransport>()
+
+    @Volatile
+    private var currentPhysicalTransport: PhysicalTransport? = null
+
+    @Volatile
+    private var transportWatchStartedAt = 0L
+
+    private var pendingAutoSwitch: Runnable? = null
+
     /** The watch's own handle on the connectivity service, for the default's transports. */
     @Volatile
     private var connectivityManager: ConnectivityManager? = null
@@ -916,6 +929,85 @@ class ChumpyVpnService : VpnService() {
      * the core over, and the authorization self-check that catches the revoke a ROM
      * never reports. Idempotent.
      */
+    private val transportWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val caps = runCatching {
+                (connectivityManager ?: getSystemService(ConnectivityManager::class.java))
+                    ?.getNetworkCapabilities(network)
+            }.getOrNull() ?: return
+            updatePhysicalTransport(network, caps)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            updatePhysicalTransport(network, networkCapabilities)
+        }
+
+        override fun onLost(network: Network) {
+            val effective = synchronized(physicalTransports) {
+                physicalTransports.remove(network)
+                NetworkAutoSwitch.resolveEffective(physicalTransports.values)
+            }
+            handlePhysicalTransportChange(effective)
+        }
+    }
+
+    private fun updatePhysicalTransport(network: Network, caps: NetworkCapabilities) {
+        val kind = NetworkAutoSwitch.classify(
+            hasNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+            hasVpnTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+        )
+        val effective = synchronized(physicalTransports) {
+            if (kind != null) physicalTransports[network] = kind
+            else physicalTransports.remove(network)
+            NetworkAutoSwitch.resolveEffective(physicalTransports.values)
+        }
+        handlePhysicalTransportChange(effective)
+    }
+
+    private fun handlePhysicalTransportChange(effective: PhysicalTransport?) {
+        if (destroyed || !watching) return
+        val elapsedSinceWatchStart = SystemClock.elapsedRealtime() - transportWatchStartedAt
+        if (elapsedSinceWatchStart < NetworkAutoSwitch.SEED_SETTLE_MILLIS) {
+            // Allow Android to report all already-connected physical networks on startup
+            // before treating differences as a real Wi-Fi <-> Cellular switch.
+            currentPhysicalTransport = effective
+            return
+        }
+        if (effective == null) {
+            pendingAutoSwitch?.let { mainHandler.removeCallbacks(it) }
+            pendingAutoSwitch = null
+            currentPhysicalTransport = null
+            return
+        }
+        if (effective == currentPhysicalTransport) return
+        currentPhysicalTransport = effective
+        val generation = watchGeneration.get()
+        pendingAutoSwitch?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingAutoSwitch = null
+            if (destroyed || !watching || generation != watchGeneration.get()) return@Runnable
+            if (XrayCore.currentStatus().state != TunnelState.UP) return@Runnable
+            if (currentPhysicalTransport != effective) return@Runnable
+            worker.execute {
+                if (destroyed || !watching || generation != watchGeneration.get()) return@execute
+                if (XrayCore.currentStatus().state != TunnelState.UP) return@execute
+                val conn = ConnectionStore.current(this)
+                val targetId = NetworkAutoSwitch.targetProfileId(conn, effective)
+                val currentProfileId = CoreConfigFile.snapshot(this)?.profileId
+                if (NetworkAutoSwitch.shouldSwitch(conn.networkAutoSwitchEnabled, true, currentProfileId, targetId)) {
+                    Log.i(TAG, "Auto-switching VPN server for transport=$effective -> target=$targetId")
+                    slop.miho.chumpy.widget.OrbWidget.requestAutoSwitch(this, targetId!!, effective.name)
+                }
+            }
+        }
+        pendingAutoSwitch = task
+        mainHandler.postDelayed(task, NetworkAutoSwitch.DEBOUNCE_MILLIS)
+        Log.i(TAG, "Physical transport changed to $effective; checking auto-switch in ${NetworkAutoSwitch.DEBOUNCE_MILLIS}ms")
+    }
+
     private fun startTunnelWatch() {
         if (watching) return
         val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
@@ -924,6 +1016,9 @@ class ChumpyVpnService : VpnService() {
         upstream = null
         upstreamAddresses = emptySet()
         watchSeeded = false
+        synchronized(physicalTransports) { physicalTransports.clear() }
+        currentPhysicalTransport = null
+        transportWatchStartedAt = SystemClock.elapsedRealtime()
         try {
             connectivity.requestNetwork(
                 NetworkRequest.Builder()
@@ -932,6 +1027,19 @@ class ChumpyVpnService : VpnService() {
                     .build(),
                 networkWatch,
             )
+            try {
+                connectivity.registerNetworkCallback(
+                    NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build(),
+                    transportWatch,
+                )
+                transportWatching = true
+            } catch (e: Exception) {
+                transportWatching = false
+                Log.w(TAG, "Registering physical transport callback failed; auto-switch disabled", e)
+            }
             mainHandler.removeCallbacks(authorizationCheck)
             mainHandler.postDelayed(authorizationCheck, AUTHORIZATION_CHECK_MILLIS)
         } catch (e: Exception) {
@@ -948,11 +1056,21 @@ class ChumpyVpnService : VpnService() {
      */
     private fun stopTunnelWatch() {
         mainHandler.removeCallbacksAndMessages(null)
+        pendingAutoSwitch = null
         watchGeneration.incrementAndGet()
         upstream = null
         upstreamAddresses = emptySet()
         watchSeeded = false
+        synchronized(physicalTransports) { physicalTransports.clear() }
+        currentPhysicalTransport = null
         connectivityManager = null
+        if (transportWatching) {
+            transportWatching = false
+            try {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(transportWatch)
+            } catch (_: Exception) {
+            }
+        }
         if (!watching) return
         watching = false
         try {

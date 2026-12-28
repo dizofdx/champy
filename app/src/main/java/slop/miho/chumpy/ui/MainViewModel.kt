@@ -1069,13 +1069,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             configurationMutex.withLock {
                 invalidateConfiguration(subscriptionId = id)
+                val deletedIds = repository.profilesOf(id.takeUnless { it == STANDALONE_SUBSCRIPTION_ID })
+                    .first().mapTo(hashSetOf()) { it.id }
                 if (id == STANDALONE_SUBSCRIPTION_ID) {
                     repository.deleteManualProfiles()
                 } else {
                     repository.deleteSubscription(id)
                 }
-                if (connection.value.selectedSubscriptionId == id) {
-                    ConnectionStore.update(app) { it.copy(selectedSubscriptionId = null, selectedProfileId = null) }
+                ConnectionStore.update(app) { current ->
+                    current.copy(
+                        selectedSubscriptionId = if (current.selectedSubscriptionId == id) null else current.selectedSubscriptionId,
+                        selectedProfileId = if (current.selectedSubscriptionId == id || current.selectedProfileId in deletedIds) null else current.selectedProfileId,
+                        wifiProfileId = current.wifiProfileId?.takeUnless { it in deletedIds },
+                        cellularProfileId = current.cellularProfileId?.takeUnless { it in deletedIds },
+                    )
                 }
             }
         }
@@ -1090,8 +1097,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (localIds.isEmpty()) return@withLock
                 invalidateConfiguration(profileIds = localIds)
                 repository.deleteManualProfiles(localIds)
-                if (connection.value.selectedProfileId in localIds) {
-                    ConnectionStore.update(app) { it.copy(selectedProfileId = null) }
+                ConnectionStore.update(app) { current ->
+                    current.copy(
+                        selectedProfileId = current.selectedProfileId?.takeUnless { it in localIds },
+                        wifiProfileId = current.wifiProfileId?.takeUnless { it in localIds },
+                        cellularProfileId = current.cellularProfileId?.takeUnless { it in localIds },
+                    )
                 }
             }
         }

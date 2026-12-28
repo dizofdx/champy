@@ -68,9 +68,21 @@ class OrbWidget : AppWidgetProvider() {
 
         private val connectionLock = Mutex()
         private const val ACTION_CONNECT = "slop.miho.chumpy.widget.CONNECT"
+        private const val ACTION_AUTO_SWITCH = "slop.miho.chumpy.widget.AUTO_SWITCH"
+        private const val EXTRA_TRANSPORT = "network_transport"
 
         fun requestConnect(context: Context) {
             context.sendBroadcast(Intent(context, OrbWidget::class.java).setAction(ACTION_CONNECT))
+        }
+
+        fun requestAutoSwitch(context: Context, profileId: String, transport: String) {
+            val app = context.applicationContext
+            app.sendBroadcast(
+                Intent(app, OrbWidget::class.java)
+                    .setAction(ACTION_AUTO_SWITCH)
+                    .putExtra(EXTRA_PROFILE_ID, profileId)
+                    .putExtra(EXTRA_TRANSPORT, transport),
+            )
         }
 
         private const val ACTION_TOGGLE = "slop.miho.chumpy.widget.TOGGLE"
@@ -152,6 +164,15 @@ class OrbWidget : AppWidgetProvider() {
                 val profileId = intent.getStringExtra(EXTRA_PROFILE_ID) ?: return
                 goAsyncAction(context) {
                     connectionLock.withLock { pick(context, profileId) }
+                    repaint(context)
+                }
+            }
+
+            ACTION_AUTO_SWITCH -> {
+                val profileId = intent.getStringExtra(EXTRA_PROFILE_ID) ?: return
+                val transport = intent.getStringExtra(EXTRA_TRANSPORT) ?: return
+                goAsyncAction(context) {
+                    connectionLock.withLock { autoSwitch(context, profileId, transport) }
                     repaint(context)
                 }
             }
@@ -440,6 +461,54 @@ class OrbWidget : AppWidgetProvider() {
             handOffConfig(context, profile)
             ChumpyVpnService.startConnect(context)
         }
+    }
+
+    /**
+     * Handles a debounced Wi-Fi <-> Cellular transition reported by ChumpyVpnService.
+     * Runs in the main process with Room access; safely resets the slot if its target
+     * config was deleted or became ineligible.
+     */
+    private suspend fun autoSwitch(context: Context, requestedProfileId: String, transport: String) {
+        val conn = ConnectionStore.current(context)
+        if (!conn.networkAutoSwitchEnabled) return
+        if (currentState(context) != TunnelState.UP) return
+        val expectedId = when (transport) {
+            slop.miho.chumpy.core.PhysicalTransport.WIFI.name -> conn.wifiProfileId
+            slop.miho.chumpy.core.PhysicalTransport.CELLULAR.name -> conn.cellularProfileId
+            else -> return
+        } ?: return
+        if (expectedId != requestedProfileId) return
+        val currentProfileId = CoreConfigFile.snapshot(context)?.profileId
+        if (expectedId == currentProfileId) return
+
+        val repository = Graph.subscriptions
+        val profile = repository.profileById(expectedId)
+        val unsupported = profile != null && (
+            profile.hidden || profile.concealed ||
+                profile.type == ProfileType.NAIVE ||
+                profile.network.lowercase() in setOf("http", "h2")
+            )
+        if (profile == null || unsupported) {
+            ConnectionStore.update(context) { current ->
+                when (transport) {
+                    slop.miho.chumpy.core.PhysicalTransport.WIFI.name ->
+                        if (current.wifiProfileId == expectedId) current.copy(wifiProfileId = null) else current
+                    slop.miho.chumpy.core.PhysicalTransport.CELLULAR.name ->
+                        if (current.cellularProfileId == expectedId) current.copy(cellularProfileId = null) else current
+                    else -> current
+                }
+            }
+            return
+        }
+        ConnectionStore.update(context) {
+            it.copy(
+                selectedProfileId = profile.id,
+                selectedSubscriptionId = profile.subscriptionId ?: slop.miho.chumpy.db.STANDALONE_SUBSCRIPTION_ID,
+            )
+        }
+        repository.setProfileLastUsed(profile.id, System.currentTimeMillis())
+        handOffConfig(context, profile)
+        ChumpyVpnService.startConnect(context)
     }
 
     /**

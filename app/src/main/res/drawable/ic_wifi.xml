@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <!-- Material Symbols Rounded "wifi" -->
+    <group android:translateY="960">
+        <path
+            android:fillColor="@android:color/white"
+            android:pathData="M480-120q-42 0-71-29t-29-71q0-42 29-71t71-29q42 0 71 29t29 71q0 42-29 71t-71 29ZM254-346q-12-12-11.5-28.5T255-403q45-45 103-70t122-25q64 0 122 25t103 70q12 12 12.5 28.5T706-346q-11 11-28 11t-29-11q-33-33-76.5-51.5T480-416q-49 0-92.5 18.5T311-346q-12 11-29 11t-28-11ZM84-516q-12-12-11.5-29T85-573q78-78 179.5-122.5T480-740q114 0 215.5 44.5T875-573q12 11 12.5 28T876-516q-11 11-28 11t-29-11q-66-66-153.5-103T480-656q-98 0-185.5 37T141-516q-12 11-29 11t-28-11Z" />
+    </group>
+</vector>

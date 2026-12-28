@@ -71,6 +71,12 @@ data class ConnectionSettings(
     val hideDuplicateProfiles: Boolean = false,
     /** Expand all configs from every subscription and group into one flat list. */
     val unmergeConfigs: Boolean = false,
+    /** Automatically switch the active VPN server when Wi-Fi <-> Cellular changes. */
+    val networkAutoSwitchEnabled: Boolean = false,
+    /** Target profile ID on Wi-Fi; null means don't change. */
+    val wifiProfileId: String? = null,
+    /** Target profile ID on Cellular; null means don't change. */
+    val cellularProfileId: String? = null,
     /** Packages the tunnel leaves alone — the per-app bypass list, v2rayNG's arrangement. */
     val bypassedApps: Set<String> = emptySet(),
     /** The per-app proxy's own master switch: off, and the whole list stops applying. */
@@ -173,6 +179,9 @@ object ConnectionStore {
             pingOnNetworkChange = json.optBoolean(KEY_PING_NETWORK, legacyPing(context, json.optBoolean("auto_ping", true))),
             hideDuplicateProfiles = json.optBoolean("hide_duplicate_profiles", false),
             unmergeConfigs = json.optBoolean(KEY_UNMERGE_CONFIGS, false),
+            networkAutoSwitchEnabled = json.optBoolean(KEY_NETWORK_AUTO_SWITCH, false),
+            wifiProfileId = json.optString(KEY_WIFI_PROFILE).takeIf { it.isNotEmpty() },
+            cellularProfileId = json.optString(KEY_CELLULAR_PROFILE).takeIf { it.isNotEmpty() },
             perAppEnabled = json.optBoolean(KEY_PER_APP, true),
             perAppOnly = json.optBoolean(KEY_PER_APP_ONLY, false),
             autoReconnect = json.optBoolean(KEY_AUTO_RECONNECT, false),
@@ -210,6 +219,9 @@ object ConnectionStore {
             .put(KEY_PING_NETWORK, settings.pingOnNetworkChange)
             .put("hide_duplicate_profiles", settings.hideDuplicateProfiles)
             .put(KEY_UNMERGE_CONFIGS, settings.unmergeConfigs)
+            .put(KEY_NETWORK_AUTO_SWITCH, settings.networkAutoSwitchEnabled)
+            .put(KEY_WIFI_PROFILE, settings.wifiProfileId.orEmpty())
+            .put(KEY_CELLULAR_PROFILE, settings.cellularProfileId.orEmpty())
             .put(KEY_BYPASS_APPS, JSONArray(settings.bypassedApps.sorted()))
             .put(KEY_PER_APP, settings.perAppEnabled)
             .put(KEY_PER_APP_ONLY, settings.perAppOnly)
@@ -245,6 +257,9 @@ object ConnectionStore {
             pingOnNetworkChange = prefs.getBoolean(KEY_PING_NETWORK, legacyPing(context, prefs.getBoolean("auto_ping", true))),
             hideDuplicateProfiles = prefs.getBoolean("hide_duplicate_profiles", false),
             unmergeConfigs = prefs.getBoolean(KEY_UNMERGE_CONFIGS, false),
+            networkAutoSwitchEnabled = prefs.getBoolean(KEY_NETWORK_AUTO_SWITCH, false),
+            wifiProfileId = prefs.getString(KEY_WIFI_PROFILE, null)?.takeIf { it.isNotEmpty() },
+            cellularProfileId = prefs.getString(KEY_CELLULAR_PROFILE, null)?.takeIf { it.isNotEmpty() },
             perAppEnabled = prefs.getBoolean(KEY_PER_APP, true),
             perAppOnly = prefs.getBoolean(KEY_PER_APP_ONLY, false),
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, false),
@@ -267,6 +282,10 @@ object ConnectionStore {
                 if (sub != null) editor.putString(KEY_SUB, sub) else editor.remove(KEY_SUB)
                 val profile = settings.selectedProfileId
                 if (profile != null) editor.putString(KEY_PROFILE, profile) else editor.remove(KEY_PROFILE)
+                val wifi = settings.wifiProfileId
+                if (wifi != null) editor.putString(KEY_WIFI_PROFILE, wifi) else editor.remove(KEY_WIFI_PROFILE)
+                val cellular = settings.cellularProfileId
+                if (cellular != null) editor.putString(KEY_CELLULAR_PROFILE, cellular) else editor.remove(KEY_CELLULAR_PROFILE)
                 if (settings.bypassedApps.isEmpty()) {
                     editor.remove(KEY_BYPASS_APPS)
                 } else {
@@ -280,6 +299,7 @@ object ConnectionStore {
             .putBoolean(KEY_PING_NETWORK, settings.pingOnNetworkChange)
             .putBoolean("hide_duplicate_profiles", settings.hideDuplicateProfiles)
             .putBoolean(KEY_UNMERGE_CONFIGS, settings.unmergeConfigs)
+            .putBoolean(KEY_NETWORK_AUTO_SWITCH, settings.networkAutoSwitchEnabled)
             .putBoolean(KEY_PER_APP, settings.perAppEnabled)
             .putBoolean(KEY_PER_APP_ONLY, settings.perAppOnly)
             .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnect)
@@ -328,6 +348,9 @@ object ConnectionStore {
     private const val KEY_SERVERS_SORT = "servers_sort"
     private const val KEY_TEST_URL = "delay_test_url"
     private const val KEY_UNMERGE_CONFIGS = "unmerge_configs"
+    private const val KEY_NETWORK_AUTO_SWITCH = "network_auto_switch_enabled"
+    private const val KEY_WIFI_PROFILE = "wifi_profile_id"
+    private const val KEY_CELLULAR_PROFILE = "cellular_profile_id"
     private const val KEY_BYPASS_APPS = "bypassed_apps"
     private const val KEY_PER_APP = "per_app_enabled"
     private const val KEY_PER_APP_ONLY = "per_app_only"

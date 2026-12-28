@@ -130,4 +130,31 @@ class StoreRegressionTest {
         assertFalse(ConnectionStore.current(context).unmergeConfigs)
     }
 
+    @Test
+    fun `network auto-switch settings default off and survive snapshot roundtrip`() {
+        val context = RuntimeEnvironment.getApplication()
+        AtomicSnapshot.write(
+            context.getFileStreamPath("connection-settings.json"),
+            JSONObject().put("routing_mode", "GLOBAL").toString(),
+        )
+        val defaults = ConnectionStore.current(context)
+        assertFalse(defaults.networkAutoSwitchEnabled)
+        assertNull(defaults.wifiProfileId)
+        assertNull(defaults.cellularProfileId)
+        ConnectionStore.update(context) {
+            it.copy(networkAutoSwitchEnabled = true, wifiProfileId = "w1", cellularProfileId = "c1")
+        }
+        val saved = ConnectionStore.current(context)
+        assertTrue(saved.networkAutoSwitchEnabled)
+        assertEquals("w1", saved.wifiProfileId)
+        assertEquals("c1", saved.cellularProfileId)
+        ConnectionStore.update(context) {
+            it.copy(networkAutoSwitchEnabled = false, wifiProfileId = null, cellularProfileId = null)
+        }
+        val cleared = ConnectionStore.current(context)
+        assertFalse(cleared.networkAutoSwitchEnabled)
+        assertNull(cleared.wifiProfileId)
+        assertNull(cleared.cellularProfileId)
+    }
+
 }
